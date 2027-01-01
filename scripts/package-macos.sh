@@ -14,18 +14,24 @@ app="$out/Mystify.app"
 rm -rf "$out"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
-lipo -create "$@" -output "$app/Contents/MacOS/Mystify"
+if [ "$#" -eq 1 ]; then
+    cp "$1" "$app/Contents/MacOS/Mystify"
+else
+    lipo -create "$@" -output "$app/Contents/MacOS/Mystify"
+fi
 chmod 755 "$app/Contents/MacOS/Mystify"
 archs=$(lipo -archs "$app/Contents/MacOS/Mystify")
 case "$archs" in *" "*) archs=universal ;; esac
 
-icons=$(mktemp -d)/Mystify.iconset
+temp=$(mktemp -d)
+trap 'rm -rf "$temp"' EXIT
+icons="$temp/Mystify.iconset"
 mkdir "$icons"
-for size in 16 32 128 256; do
-    sips -z $size $size "$root/assets/logo-256.png" --out "$icons/icon_${size}x$size.png" >/dev/null
+for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" "$root/assets/logo-256.png" --out "$icons/icon_${size}x$size.png" >/dev/null
+    double=$((size * 2))
+    sips -z "$double" "$double" "$root/assets/logo-256.png" --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
 done
-cp "$icons/icon_32x32.png" "$icons/icon_16x16@2x.png"
-cp "$icons/icon_256x256.png" "$icons/icon_128x128@2x.png"
 iconutil -c icns "$icons" -o "$app/Contents/Resources/Mystify.icns"
 
 cat > "$app/Contents/Info.plist" <<PLIST

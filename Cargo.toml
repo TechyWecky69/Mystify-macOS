@@ -31,7 +31,9 @@ codegen-units = 1
 panic = "abort"
 strip = "symbols"
 
-# Keep hot DSP, audio codec, crypto, image, and GPU crates at full speed.
+# Keep UI layout, rasterization, DSP, image decoding and crypto at full speed.
+[profile.release.package.mystify]
+opt-level = 3
 [profile.release.package.mystify-audio]
 opt-level = 3
 [profile.release.package.rust-glass]

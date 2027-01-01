@@ -1,230 +1,102 @@
-<div align="center">
+# Mystify macOS
 
-<img src="assets/logo-256.png" width="96" alt="Mystify logo">
+An **unofficial, experimental macOS Monterey (12.x) port** of [Mystify](https://github.com/Angelydapeely56/Mystify), a native Rust desktop music client.
 
-# Mystify
+This fork is based on Mystify **0.10.3** (upstream commit [032e79a](https://github.com/Angelydapeely56/Mystify/commit/032e79a43c8aa579e2ff33b81983898de856af69)). The focus is on older Intel Macs, particularly the 2012 Mac mini with Intel HD 4000 graphics running Monterey via OpenCore Legacy Patcher.
 
-**A fast, native Spotify client for Windows — GPU-rendered in Rust with no Electron or Chromium.**
+> [!WARNING]
+> This is an experimental **source port**, not a verified production release. The earlier port was reported working on a 2012 Mac mini. This optimized revision has been reviewed and the packaging scripts syntax-checked, but still needs a native Rust build and runtime performance test on Monterey. Compatibility and frame rate are not guaranteed.
 
-[![Latest release](https://img.shields.io/github/v/release/Angelydapeely56/Mystify?style=flat-square&color=b69aff&label=release)](https://github.com/Angelydapeely56/Mystify/releases/latest)
-[![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%2F%2011-3787e5?style=flat-square)](#getting-started)
-[![Built with Rust](https://img.shields.io/badge/built%20with-Rust-dea584?style=flat-square)](#build-from-source)
-[![MIT license](https://img.shields.io/badge/license-MIT-48c6a9?style=flat-square)](LICENSE)
-[![Sponsor on GitHub](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?style=flat-square&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/Livasky)
-[![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20Mystify-ff5e5b?style=flat-square&logo=ko-fi&logoColor=white)](https://ko-fi.com/livasky)
+## What's changed
 
-[**Download for Windows**](https://github.com/Angelydapeely56/Mystify/releases/latest) · [**Overview**](#about-mystify) · [**Features**](#core-features) · [**What's new**](#whats-new-in-0102) · [**Customize & Build**](#customize--build) · [**Build from source**](#build-from-source)
+- The Intel build explicitly targets macOS 12.0 and produces a native `Mystify.app` bundle.
+- An AppKit-based CPU renderer provides a fallback when the normal Metal renderer cannot initialize.
+- The 2012 Intel Mac mini (Macmini6,1 / Macmini6,2) defaults to CPU rendering to avoid initializing the modern GPU backend on legacy graphics.
+- **Legacy Mac performance update:** the CPU renderer retains 128-pixel tiles and repaints only changed regions. It caches wallpaper pixels and texture/mask revisions, uses two CPU jobs for large redraws, and uses fast spans for fully covered shape interiors.
+- Preserves the prior Monterey port’s Liquid Glass rendering, native pixel resolution, colours, rounded corners, clipping, gradients and animations. The software path still has the original limitations compared with modern Metal glass.
+- Increases the CPU ceiling to the display refresh rate (up to 60 FPS); explicit lower limits and Energy Saver are respected. Actual frame rate depends on workload and hardware.
+- Fixes the wgpu surface configuration build error (missing `color_space`) and compiles the main UI crate with speed-focused release optimization.
+- An Intel-specific build script uses lower-memory compilation defaults, checks the Mach-O architecture/minimum OS, packages the app, and verifies its ad-hoc code signature.
+- A manual GitHub Actions build workflow is included.
 
-</div>
+## Setup guide
 
-<p align="center">
-  <img src="docs/images/home.webp" alt="Mystify Home page in Liquid Glass layout">
-</p>
+### Requirements
 
-## About Mystify
+- macOS Monterey 12.x or a newer macOS version, targeting an Intel x86-64 Mac.
+- Xcode Command Line Tools (the full Xcode app is not required).
+- Stable Rust/Cargo, at least Rust 1.90; locked dependencies may require a newer version.
+- Internet connection to download dependencies and adequate free disk space for the first build.
 
-Mystify is an independent desktop client for your Spotify library and local music collection, written from the ground up in Rust. Instead of wrapping a web browser in Electron or Chromium, Mystify draws its interface directly on the GPU using a custom `wgpu` UI toolkit (`rust-glass`). That keeps startup quick, scrolling responsive, and memory and VRAM usage low — even while you leave it open all day alongside games or heavy creative apps.
+### 1. Install the required tools
 
-Everything you expect from a daily music player lives in one native window: your playlists and local audio files, word-by-word synced lyrics, a 6/12-band equalizer with a live spectrum, Friend Activity, a followed-artist **What's New** feed, local listening stats, and casting to network speakers. You can pin your library beside an album, unpin it to auto-hide on hover, resize the side panel, switch between translucent **Liquid Glass** and the flat **Mystify** layout, or shrink down to a compact mini player while you work.
-
-> [!CAUTION]
-> **Security warning — never run PowerShell commands from strangers:** Automated malware bots on GitHub regularly reply to issues and pull requests pretending to be developers with fake PowerShell "installers" or "fixes". **Mystify has no PowerShell installer or setup script.** Only trust official downloads and replies from [@Angelydapeely56](https://github.com/Angelydapeely56) and [@Livasky](https://github.com/Livasky) on [GitHub Releases](https://github.com/Angelydapeely56/Mystify/releases).
-
----
-
-## Getting Started
-
-1. Download **`Mystify-*-Setup.exe`** (Windows installer) or **`Mystify-*-Portable.exe`** (standalone, no install required) from [GitHub Releases](https://github.com/Angelydapeely56/Mystify/releases/latest).
-2. *(Optional)* Windows builds are currently unsigned. You can verify your download against **`SHA256SUMS.txt`** on the release page:
-   ```powershell
-   Get-FileHash -Algorithm SHA256 -LiteralPath '.\Mystify-0.10.3-Setup.exe'
-   ```
-3. Launch Mystify, sign in with your Spotify account, and pick **This computer** in **Devices** to play audio natively. *(Features like Lossless/FLAC audio require a compatible Spotify Premium plan.)*
-
-> **Support development:** Mystify is free and open-source, and every feature stays free for everyone. If you use Mystify daily and want to help support development, you can sponsor on GitHub or leave a voluntary tip on Ko-fi:
->
-> [![Sponsor on GitHub](https://img.shields.io/badge/Sponsor%20on-GitHub%20Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/Livasky) [![Support Mystify on Ko-fi](https://img.shields.io/badge/Support%20Mystify%20on-Ko--fi-ff5e5b?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/livasky)
-
----
-
-## Core Features
-
-### Native Performance & Offline Playback
-
-- **Built directly on the GPU:** Written in Rust with `wgpu`, zero browser processes, fast cached startup, and hardware-accelerated layout and blur shaders.
-- **Light on RAM and VRAM:** Large cached tracks stream from disk instead of sitting in memory, offscreen cover textures release automatically when minimized or sent to the system tray, and background repaints throttle down while the window is unfocused.
-- **Automatic offline mode & downloads:** Mystify detects connectivity drops automatically and switches to your offline playlist downloads and local music files without needing a restart.
-- **Full local music integration:** Scan local folders (MP3, FLAC, OGG, WAV, M4A), play them alongside Spotify tracks, drag them onto **Liked Songs**, and manage liked local tracks right inside your library.
-
----
-
-### Layouts, Liquid Glass & Themes
-
-Switch freely between **Liquid Glass** (frosted translucent surfaces, subtle moving album backgrounds, and optional **Desktop behind the glass** translucency) and the flat **Mystify** layout. In **Settings → Appearance**, you can tune **Glass blur** and **Glass opacity** sliders natively, turn on **Dynamic accent from cover art** so controls match the album playing, schedule automatic day/night themes, or browse built-in looks in the **Theme Gallery** (including light and dark presets).
-
-<table>
-  <tr>
-    <td width="50%"><img src="docs/images/spotify.webp" alt="Flat Mystify layout"><br><sub><b>Flat Mystify layout</b> — clean panels, customizable accent colors, and full CSS/JS theming</sub></td>
-    <td width="50%"><img src="docs/images/themes.webp" alt="Built-in Theme Gallery"><br><sub><b>Theme Gallery</b> — ready-made presets, copy/paste sharing, and live-reloading custom themes</sub></td>
-  </tr>
-</table>
-
----
-
-### Audio Engine, Equalizer & Casting
-
-Mystify uses its own Rust audio pipeline for gapless playback, loudness normalization, Lossless/FLAC streaming (Premium), and smart crossfade (up to 12 seconds, automatically avoiding overlaps between consecutive album tracks).
-
-<p align="center">
-  <img src="docs/images/equalizer.webp" alt="Mystify 6 and 12-band Equalizer with live FFT spectrum">
-</p>
-
-- **6-band & 12-band Equalizer + Pitch & Key Shifter:** Switch between Basic and Pro bands, load presets, apply sound effects, watch the live FFT frequency spectrum from either **Settings → Audio** or **Full-Screen Mode** (`F11`), and shift pitch/key in real time (`-12` to `+12` semitones) with an interactive 12-key piano and Camelot notation.
-- **Per-device audio profiles:** Mystify remembers separate volume, normalization, and EQ settings for each output device (headphones, speakers, DACs), and can auto-pause when a device disconnects.
-- **Smarter queue & shuffle:** Right-click Shuffle to pick **Random**, **Balanced** (spreads out artists), **Fresh** (prefers tracks you haven't heard recently), or **Smart shuffle**. Turn on **Keep queue when changing song** in **Settings → Audio → Everyday listening** to hold onto manually queued songs when switching playlists or tracks.
-- **Multi-room & device casting:** Control Mystify remotely over **Spotify Connect**, or cast straight from the **Devices** picker to **Google Cast**, **Sonos** (with speaker groups and artwork), and **DLNA/UPnP** receivers on your local network.
-  - Mystify streams 192 kbps MP3 to Sonos and DLNA/UPnP receivers. Compatible local MP3s play unchanged. Samsung D-series TVs need a complete, seekable file, so playback can take longer to start.
-
----
-
-### Synced Lyrics, Discovery & Listening Stats
-
-Lyrics are fetched concurrently from Spotify, LyricsPlus, BiniLyrics, and an LRCLIB search fallback so more of your library has timing data. Word-by-word highlighting tracks lead lines alongside overlapping vocals and supporting backing vocals, with romanization for Japanese, Korean, and Chinese tracks and a per-song timing offset saved via the clock button (applied in the mini player too).
-
-<table>
-  <tr>
-    <td width="50%"><img src="docs/images/lyrics.webp" alt="Word-by-word synced lyrics"><br><sub><b>Synced lyrics</b> — word-by-word highlighting, overlapping vocals, romanization, and per-song timing offset</sub></td>
-    <td width="50%"><img src="docs/images/sections.webp" alt="Customizing Home page sections"><br><sub><b>Customizable Home</b> — reorder or hide shelves, filter Liked Songs by genre/mood chips, and browse What's New</sub></td>
-  </tr>
-</table>
-
-- **What's New feed:** Click the sparkles button in the header to see recent albums, singles, and EPs from artists you follow, filtered by `All`, `Albums`, or `Singles & EPs`.
-- **Discover Weekly customization:** Use Spotify's genre and mood pills above the tracklist to refresh your recommendations. Click the selected pill again, or choose **All**, to return to the weekly mix. Choices appear when Spotify offers them for your playlist.
-- **Quick discover & Friend Activity:** Sample new music quickly with **Quick discover** and follow what friends are listening to in the side panel.
-- **Discover Weekly dismissals:** Hover a song and click **X** to hide it from that playlist in Mystify. Hidden songs stay hidden for your account on this computer, including during playlist playback. Use **Restore hidden songs** above the list to bring them back. Hiding does not sync dislikes to Spotify.
-- **Private local listening history:** Press `Ctrl+H` to inspect your play history and listening stats (up to 100,000 plays). History stays strictly on your machine in `%LOCALAPPDATA%\mystify\listening\` and can be paused or cleared anytime under **Settings → General**.
-
----
-
-### Everyday Workflow & Shortcuts
-
-Drag single songs or multi-selections onto sidebar playlists, **Liked Songs**, or the Queue; click a liked track's heart to add or remove it across multiple playlists at once; click any cover art to open a zoomable lightbox (up to 300% zoom with drag-to-pan); use **Play once** or **Snooze song** (1/7/30 days) from track menus; and rely on native multi-monitor DPI scaling and touchscreen support.
-
-| Shortcut | Action | Shortcut | Action |
-| --- | --- | --- | --- |
-| `Ctrl+K` | Global search | `L` / `Q` | Toggle Lyrics / Queue panel |
-| `Ctrl+F` | Filter inside playlist or Settings | `Ctrl+Shift+M` | Toggle compact mini player |
-| `Ctrl+J` | Jump to currently playing track | `Ctrl+Shift+L` | Toggle floating lyrics bar |
-| `Ctrl+H` | Listening history & stats | `F11` | Toggle Full-Screen Mode |
-| `Ctrl+Z` | Undo track removal (within 30 s) | `Esc` | Close modal or overlay |
-
----
-
-## What's New in 0.10.3
-
-- **Sign-in TLS root fix (#199):** Bundled `webpki-roots` alongside OS native certificates so Spotify sign-in works reliably on Windows PCs without cached newer root CAs (like `Certainly Root R1`).
-- **Bulk remove, own profile, `spotify:` links & cleaner lyrics (#192, PR #196 & #197 by @zFra65):** Remove multiple selected songs at once via the multi-select bar, `Delete`, or right-click (with 30 s `Ctrl+Z` undo); click your account card in Settings to open your own profile; toggle **Open Spotify links in Mystify** under General on Windows; and optionally hide the bottom Lyrics toolbar buttons.
-- **WebP playlist covers (#198):** Added WebP decoding and artwork download support so playlist covers served as WebP by Spotify always load.
-- **Animated Covers extension & `setCoverVideo()` fix (PR #193 by @omar-bakrr):** Fixed extension cover videos so they play independently of Spotify Canvas with clean `1:1` square rendering, and bundled the opt-in **Animated Covers** extension (off by default under Settings → Extensions).
-- **Steady lyrics & macOS lock screen (PR #194 & #195 by @zFra65):** Lyrics now scale smoothly without jumping when side panels open or close, and macOS builds can show the playing song on the lock screen and screen saver.
-- **Double-click play on recommended songs (#186):** Aligned playlist recommended song rows with the **Double-click to play songs** setting.
-
-See [GitHub Releases](https://github.com/Angelydapeely56/Mystify/releases) for earlier versions.
-
----
-
-## Customize & Build
-
-Mystify is built to be extended and restyled without touching Rust, and structured cleanly if you want to contribute to the app itself:
-
-| Guide | What it covers |
-| --- | --- |
-| [**Extension Developer Guide**](docs/extensions.md) | Build one-file JavaScript extensions running in Mystify's sandboxed **QuickJS** runtime. Add toolbar buttons, context menus, keyboard shortcuts, settings panels, modals, playlist tools, and webhooks using `Mystify.*` APIs (plus Spicetify compatibility). Drop any `.js` file onto the window to install. |
-| [**Theme & Scripting Guide**](docs/themes.md) | Author custom `.css` themes with variables, fonts, custom wallpapers, and panel/player-bar repositioning, plus optional `<script>` blocks that react to album colors or time of day. Save your file and watch Mystify reload live. |
-| [**App Architecture & Contributing**](docs/app.md) | Workspace crate map (`mystify`, `mystify-core`, `mystify-player`, `mystify-audio`, `rust-glass`), state and playback architecture, build/test commands, adding translations across all 12 languages, and crash/debug diagnostics. |
-
-Browse the documentation index in [`docs/`](docs/README.md) or explore starter scripts in [`crates/mystify/src/extensions/examples`](crates/mystify/src/extensions/examples).
-
----
-
-## Build from Source
-
-All source builds require **[Rust](https://rustup.rs) 1.90 or newer**.
-
-### Windows
-
-Install the **Visual Studio C++ Build Tools** alongside Rust, then build:
+In Terminal:
 
 ```bash
-git clone https://github.com/Angelydapeely56/Mystify.git
-cd Mystify
-cargo build --locked --release -p mystify
+xcode-select --install
 ```
 
-Cargo outputs the binary to `target/release/Mystify.exe`.
+If Terminal says that the Command Line Tools are already installed, continue. Complete the installation dialog if one appears.
 
-### Linux, macOS & Mobile (Android / iOS)
-
-> [!NOTE]
-> **Platform support:** Official prebuilt releases are **Windows-only**, and we aren't planning official releases for other operating systems right now. Mystify is still evolving and our focus is getting performance and features rock-solid on Windows first. I'm a high school student and don't have macOS hardware to test on, and maintaining official Linux packages across different NVIDIA/Vulkan driver setups adds extra overhead. That said, you're always welcome to clone the repo, build and tweak Mystify locally on Linux or macOS, and open issues or pull requests.
->
-> **Android & iOS:** A mobile version is not planned anytime soon. Between desktop being the priority, the mobile UI/background-audio work required, and stricter Google Android sideloading / developer verification rules (plus Apple's App Store and signing restrictions), Mystify is staying desktop-only for the foreseeable future.
-
-<details>
-<summary><b>Linux build steps (Ubuntu/Debian, Fedora, Arch)</b></summary>
-
-Requires Rust 1.90+, a C compiler, a working Vulkan driver (`vulkaninfo`), and audio/SSL/D-Bus/windowing development headers:
+If Rust is missing, install it using the official instructions at [rustup.rs](https://rustup.rs/), then start a new Terminal session or run:
 
 ```bash
-# Ubuntu / Debian
-sudo apt install build-essential pkg-config libasound2-dev libpulse-dev libssl-dev libdbus-1-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev
-
-# Fedora
-sudo dnf install gcc pkgconf-pkg-config alsa-lib-devel pulseaudio-libs-devel openssl-devel dbus-devel libxkbcommon-devel wayland-devel libX11-devel libxcb-devel
-
-# Arch Linux
-sudo pacman -S base-devel pkgconf alsa-lib libpulse openssl dbus libxkbcommon wayland libx11 libxcb
+source "$HOME/.cargo/env"
+rustc --version
+cargo --version
 ```
 
-Clone and run:
+### 2. Clone and build
 
 ```bash
-git clone https://github.com/Angelydapeely56/Mystify.git
-cd Mystify
-cargo run --locked --release -p mystify
+git clone https://github.com/TechyWecky69/Mystify-macOS.git
+cd Mystify-macOS
+bash scripts/build-monterey.sh
 ```
 
-If Wayland misbehaves on your GPU driver, try launching with `WINIT_UNIX_BACKEND=x11`.
-
-</details>
-
-<details>
-<summary><b>macOS build steps & running tests</b></summary>
-
-Install Xcode Command Line Tools (`xcode-select --install`) and Rust 1.90+, then:
+The first build may take a while on older Intel hardware. When it finishes successfully, open the output folder:
 
 ```bash
-git clone https://github.com/Angelydapeely56/Mystify.git
-cd Mystify
-cargo run --locked --release -p mystify
+open dist/macos/Mystify.app
 ```
 
-**Run the full test suite (all platforms):**
+Drag `Mystify.app` into Applications if desired. The folder also contains the app ZIP, checksum and build information. The bundle is locally ad-hoc signed, not Apple-notarized.
+
+### 3. Troubleshooting
+
+If the app opens to a blank window or the GPU path fails, quit any running Mystify instance and launch the CPU renderer explicitly from the cloned repository:
 
 ```bash
-cargo test --locked --workspace
-cargo test --locked --manifest-path vendor/rust-glass/Cargo.toml
+RUST_GLASS_SOFTWARE=1 ./dist/macos/Mystify.app/Contents/MacOS/Mystify
 ```
 
-</details>
+To prefer the Metal renderer on hardware that supports it, set `RUST_GLASS_SOFTWARE=0`. GPU initialization errors can still fall back to software rendering.
 
----
+On a low-memory machine, retry a failed build with:
 
-## Feedback, Disclaimer & License
+```bash
+CARGO_BUILD_JOBS=1 CARGO_PROFILE_RELEASE_LTO=false bash scripts/build-monterey.sh
+```
 
-- **Bug reports & feature requests:** Search [GitHub Issues](https://github.com/Angelydapeely56/Mystify/issues) first before opening a new one. For bugs or crashes, open **Settings → System → About → Copy debug info** (collects system info, recent sanitized errors, and any crash summary without account, song, or file names). If Mystify crashed, click **Open logs folder** there and attach `last-crash.log` after reviewing it.
-- **Independent project:** Mystify is an unofficial client and is not affiliated with, endorsed by, or sponsored by Spotify AB. Spotify and its logo are trademarks of their respective owners. Spotify's terms apply when using its service. All artists, songs, and album covers shown in screenshots are fictional placeholders.
-- **License:** [MIT License](LICENSE). Bundled third-party resources with separate terms:
-  - [PlayPlay resources](crates/mystify-core/src/playplay/data/NOTICE.md) (CC BY-NC-SA 4.0, non-commercial)
-  - [Lyrics reading dictionaries](crates/mystify-core/src/readings/data/NOTICE.md)
-  - [Google Cast sign-in](crates/mystify-core/src/cast/NOTICE.md) (MIT, adapted from Spotifast)
+CPU rendering does not reproduce all modern GPU effects, but this revision does not further reduce the Liquid Glass appearance. For lower power use, enable Energy Saver. Animated covers and other streamed textures retain the earlier software-mode limitations.
+
+More technical details and test instructions are in [MONTEREY.md](MONTEREY.md). When reporting errors, include the macOS version, Mac model, first compiler error or sanitized crash log. Never include login credentials or access tokens.
+
+## Optional GitHub Actions build
+
+The [Build Monterey (Intel)](.github/workflows/monterey.yml) workflow compiles the source on a macOS runner, checks the native CPU presenter, and produces a downloadable Intel app ZIP as a workflow artifact. Forks may require workflows to be enabled by their owner. Run it manually from the **Actions** tab and check the logs and artifacts. A successful build still does not guarantee the app runs on Monterey.
+
+## AI disclosure
+
+The Monterey compatibility modifications, retained-tile renderer optimization, CPU presenter integration, regression tests, build scripts, workflow and documentation in this fork were developed with the assistance of **OpenAI ChatGPT**. The original Mystify application was created by its upstream contributors, not by this fork's maintainer or by ChatGPT.
+
+AI-generated code can contain bugs and compatibility or security issues. Review the changes before use, and treat this fork as experimental until it has been verified on the intended hardware.
+
+## Credits and licence
+
+- Original project: [Angelydapeely56/Mystify](https://github.com/Angelydapeely56/Mystify)
+- Credit to [Angelydapeely56](https://github.com/Angelydapeely56), [Livasky](https://github.com/Livasky), the Mystify and Rustify contributors, and the vendored project authors.
+- The original [MIT licence](LICENSE) and [third-party licence notices](THIRD_PARTY_LICENSES.md) remain in place; bundled resources may have separate terms.
+- This is an independent fork, not an official Mystify release or a Spotify-affiliated product. Spotify's terms apply when using its service.
+
+The upstream code and its historical attribution have been preserved in the fork. Windows/Linux packaging and upstream-only CI/release automation have been removed from the current working tree to focus this repository on the macOS port.

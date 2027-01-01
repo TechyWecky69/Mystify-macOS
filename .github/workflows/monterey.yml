@@ -1,0 +1,28 @@
+# Optional on-demand build; uploads a CI artifact only, never publishes a release.
+name: Build Monterey (Intel)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  intel:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+      - name: Check CPU presenter
+        run: bash scripts/test-macos-presenter.sh
+      - name: Compare optimized raster pixels with original renderer
+        run: cargo test --locked --release -p rust-glass --lib raster::tests
+      - name: Build and package for macOS 12
+        run: bash scripts/build-monterey.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mystify-Monterey-Intel
+          path: |
+            dist/macos/*.zip
+            dist/macos/SHA256SUMS.txt
+            dist/macos/BUILD-INFO.txt
+          if-no-files-found: error

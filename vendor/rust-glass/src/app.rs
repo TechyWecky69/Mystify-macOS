@@ -271,8 +271,8 @@ pub(crate) fn run_ui(
 
 struct Live {
     window: Arc<Window>,
-    gpu: Gpu,
-    surface: wgpu::Surface<'static>,
+    gpu: Option<Gpu>,
+    surface: Option<wgpu::Surface<'static>>,
     config: wgpu::SurfaceConfiguration,
     renderer: Option<Renderer>,
     raster: Option<crate::raster::Raster>,
@@ -319,6 +319,24 @@ fn round_corners(window: &Window, caps: &wgpu::SurfaceCapabilities, config: &mut
     config.alpha_mode = wgpu::CompositeAlphaMode::Auto;
     window.set_transparent(false);
     0.0
+}
+
+/// The 2012 Mac mini has legacy Intel HD 4000 graphics. Other Macs keep the
+/// Metal path by default; an explicit environment override wins.
+#[cfg(target_os = "macos")]
+fn macos_prefers_cpu() -> bool {
+    let setting = std::env::var("RUST_GLASS_SOFTWARE").ok();
+    if let Some(setting) = setting.as_deref() {
+        match setting {
+            "1" | "true" => return true,
+            "0" | "false" => return false,
+            _ => log::warn!("RUST_GLASS_SOFTWARE must be 1 or 0; using automatic selection"),
+        }
+    }
+    let model = std::process::Command::new("/usr/sbin/sysctl")
+        .args(["-n", "hw.model"]).output().ok();
+    model.filter(|o| o.status.success())
+        .is_some_and(|o| matches!(String::from_utf8_lossy(&o.stdout).trim(), "Macmini6,1" | "Macmini6,2"))
 }
 
 /// Wayland has no way to hide a window.
@@ -648,69 +666,105 @@ impl<A: App> Host<A> {
         // Prefer the native DX12 stack on Windows, then Vulkan, then WARP.
         // Some third-party Vulkan drivers crash while creating the device even
         // though DX12 works, so DX12 is the safer default.
-        let (gpu, surface) = if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
-            let dx = open(Gpu::instance_for(wgpu::Backends::DX12), false);
-            match dx {
-                Ok((gpu, surface)) if gpu.adapter.get_info().device_type != wgpu::DeviceType::Cpu => {
-                    (gpu, surface)
-                }
-                dx_soft => {
-                    let vk = open(Gpu::instance_for(wgpu::Backends::VULKAN), false);
-                    match vk {
+        let open_accelerated = || -> Result<_, String> {
+            if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
+                let dx = open(Gpu::instance_for(wgpu::Backends::DX12), false);
+                match dx {
+                    Ok((gpu, surface)) if gpu.adapter.get_info().device_type != wgpu::DeviceType::Cpu => {
                         Ok((gpu, surface))
-                            if gpu.adapter.get_info().device_type != wgpu::DeviceType::Cpu =>
-                        {
-                            (gpu, surface)
+                    }
+                    dx_soft => {
+                        let vk = open(Gpu::instance_for(wgpu::Backends::VULKAN), false);
+                        match vk {
+                            Ok((gpu, surface))
+                                if gpu.adapter.get_info().device_type != wgpu::DeviceType::Cpu =>
+                            {
+                                Ok((gpu, surface))
+                            }
+                            vk_soft => dx_soft
+                                .ok()
+                                .or(vk_soft.ok())
+                                .or_else(|| open(Gpu::instance_for(wgpu::Backends::DX12), true).ok())
+                                .or_else(|| open(Gpu::instance_for(wgpu::Backends::VULKAN), true).ok())
+                                .ok_or_else(|| "no usable Windows graphics adapter (DX12/Vulkan/WARP failed)".to_string()),
                         }
-                        vk_soft => dx_soft
-                            .ok()
-                            .or(vk_soft.ok())
-                            .or_else(|| open(Gpu::instance_for(wgpu::Backends::DX12), true).ok())
-                            .or_else(|| open(Gpu::instance_for(wgpu::Backends::VULKAN), true).ok())
-                            .ok_or_else(|| {
-                                "no usable Windows graphics adapter (DX12/Vulkan/WARP failed)"
-                                    .to_string()
-                            })?,
                     }
                 }
-            }
-        } else {
-            match open(Gpu::instance(), false) {
-                Ok(gpu) => gpu,
-                Err(_) => open(Gpu::instance(), true)?,
+            } else {
+                open(Gpu::instance(), false).or_else(|first| {
+                    open(Gpu::instance(), true).map_err(|second| format!("{first}; fallback: {second}"))
+                })
             }
         };
-        let info = gpu.adapter.get_info();
-        self.ctx.paint.software = info.device_type == wgpu::DeviceType::Cpu
-            || info.name.contains("Microsoft Basic Render");
-        let caps = surface.get_capabilities(&gpu.adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
-            .unwrap_or(caps.formats[0]);
+        // Intel HD 4000 on OCLP can have a working window compositor but no
+        // usable modern Metal device. Do not initialize wgpu at all in CPU mode.
+        #[cfg(target_os = "macos")]
+        let prefer_cpu = macos_prefers_cpu();
+        #[cfg(not(target_os = "macos"))]
+        let prefer_cpu = false;
+
+        let graphics = if prefer_cpu {
+            None
+        } else {
+            match open_accelerated() {
+                Ok(g) => Some(g),
+                Err(e) if cfg!(target_os = "macos") => {
+                    log::warn!("Metal initialization failed: {e}; using native CPU rendering");
+                    None
+                }
+                Err(e) => return Err(e),
+            }
+        };
         let size = window.inner_size();
-        let mut config = surface
-            .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
-            .ok_or("the surface is not supported by the adapter")?;
-        config.format = format;
-        let cpu = cfg!(windows) && self.ctx.paint.software;
-        config.present_mode = present_mode(o.vsync);
-        // With one frame, the processor and the graphics card take turns, and both have to be done
-        // within a single refresh. That is 8 ms at 120 Hz, and a miss halves the rate.
-        config.desired_maximum_frame_latency = FRAME_QUEUE;
-        let corner = round_corners(&window, &caps, &mut config, self.app.corner_radius());
-        self.ctx.paint.transparent = corner > 0.0;
-        if !cpu { surface.configure(&gpu.device, &config); }
-        let renderer = (!cpu).then(|| Renderer::new(&gpu, format));
-        let raster = cpu.then(crate::raster::Raster::default);
-        log::info!("rendering on {}", gpu.describe());
-        self.ctx.graphics = format!("{}, {:?}, {:?}, driver {} {}", info.name, info.device_type, info.backend, info.driver, info.driver_info).trim_end().trim_end_matches(", driver").into();
+        let (gpu, surface, config, renderer, raster, corner, mailbox) = if let Some((gpu, surface)) = graphics {
+            let info = gpu.adapter.get_info();
+            self.ctx.paint.software = info.device_type == wgpu::DeviceType::Cpu
+                || info.name.contains("Microsoft Basic Render");
+            let caps = surface.get_capabilities(&gpu.adapter);
+            let format = caps.formats.iter().copied()
+                .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
+                .or_else(|| caps.formats.first().copied())
+                .ok_or("the surface has no supported texture formats")?;
+            let mut config = surface
+                .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
+                .ok_or("the surface is not supported by the adapter")?;
+            config.format = format;
+            let cpu = cfg!(windows) && self.ctx.paint.software;
+            config.present_mode = present_mode(o.vsync);
+            config.desired_maximum_frame_latency = FRAME_QUEUE;
+            let corner = round_corners(&window, &caps, &mut config, self.app.corner_radius());
+            self.ctx.paint.transparent = corner > 0.0;
+            if !cpu { surface.configure(&gpu.device, &config); }
+            let renderer = (!cpu).then(|| Renderer::new(&gpu, format));
+            let raster = cpu.then(crate::raster::Raster::default);
+            let mailbox = caps.present_modes.contains(&wgpu::PresentMode::Mailbox);
+            log::info!("rendering on {}", gpu.describe());
+            self.ctx.graphics = format!("{}, {:?}, {:?}, driver {} {}", info.name, info.device_type, info.backend, info.driver, info.driver_info).trim_end().trim_end_matches(", driver").into();
+            (Some(gpu), Some(surface), config, renderer, raster, corner, mailbox)
+        } else {
+            // This config only tracks dimensions and pacing for the CPU path;
+            // it is never passed to wgpu and does not allocate a GPU surface.
+            let config = wgpu::SurfaceConfiguration {
+                color_space: wgpu::SurfaceColorSpace::Auto,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                format: wgpu::TextureFormat::Bgra8Unorm,
+                width: size.width.max(1),
+                height: size.height.max(1),
+                present_mode: present_mode(o.vsync),
+                desired_maximum_frame_latency: FRAME_QUEUE,
+                alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+                view_formats: vec![],
+            };
+            window.set_transparent(false);
+            self.ctx.paint.software = true;
+            self.ctx.paint.transparent = false;
+            self.ctx.graphics = "Native AppKit CPU renderer (Metal not required)".into();
+            log::info!("rendering on the CPU using AppKit");
+            (None, None, config, None, Some(crate::raster::Raster::default()), 0.0, false)
+        };
         let settled_scale = window.scale_factor().max(0.25);
         let settled_monitor = monitor_key(&window);
         let settled_size = window.inner_size();
-        let mailbox = caps.present_modes.contains(&wgpu::PresentMode::Mailbox);
         Ok(Live { window, gpu, surface, config, renderer, raster, corner, mailbox, cursor: Cursor::Default, cursor_hidden: false, access, ime: None, settled_scale, settled_monitor, settled_size, pending_monitor: None, needs_clamp: false })
     }
 
@@ -748,7 +802,7 @@ impl<A: App> Host<A> {
             }
             return;
         }
-        let Some(Live { window, gpu, config, renderer, .. }) = self.live.take() else { return };
+        let Some(Live { window, gpu: Some(gpu), config, renderer, .. }) = self.live.take() else { return };
         if window.fullscreen().is_none() {
             let size = window.inner_size().to_logical(window.scale_factor());
             self.options.size = (size.width, size.height);
@@ -784,7 +838,7 @@ impl<A: App> Host<A> {
                 let settled_monitor = monitor_key(&window);
                 let settled_size = window.inner_size();
                 let mailbox = surface.get_capabilities(&gpu.adapter).present_modes.contains(&wgpu::PresentMode::Mailbox);
-                self.live = Some(Live { window, gpu, surface, config, renderer, raster: None, corner, mailbox, cursor: Cursor::Default, cursor_hidden: false, access, ime: None, settled_scale, settled_monitor, settled_size, pending_monitor: None, needs_clamp: false });
+                self.live = Some(Live { window, gpu: Some(gpu), surface: Some(surface), config, renderer, raster: None, corner, mailbox, cursor: Cursor::Default, cursor_hidden: false, access, ime: None, settled_scale, settled_monitor, settled_size, pending_monitor: None, needs_clamp: false });
             }
             Err(e) => {
                 log::error!("the window stays hidden: {e}");
@@ -818,7 +872,11 @@ impl<A: App> Host<A> {
             live.config.width = width;
             live.config.height = height;
             self.present = true;
-            if live.raster.is_none() { live.surface.configure(&live.gpu.device, &live.config); }
+            if live.raster.is_none()
+                && let (Some(surface), Some(gpu)) = (&live.surface, &live.gpu)
+            {
+                surface.configure(&gpu.device, &live.config);
+            }
         }
         let now = Instant::now();
         let mut interval = 0.0;
@@ -902,7 +960,18 @@ impl<A: App> Host<A> {
                 renderer.remove_image(id);
             }
             renderer.upload_atlas(&mut self.ctx.text);
-        } else if let Some(raster)=&mut live.raster {raster.upload(&mut self.ctx); }
+        } else if let Some(raster) = &mut live.raster {
+            // On the legacy Mac Mini, avoid repeatedly copying and drawing
+            // identical CPU frames. Uploads or resize/expose still redraw.
+            #[cfg(target_os = "macos")]
+            {
+                let data = self.ctx.paint.data.hash(0.0);
+                same = std::mem::replace(&mut self.last_data, (data, 0)) == (data, 0)
+                    && !news && self.ctx.removed_images.is_empty()
+                    && !self.present && now - self.shown < SHOWN_FOR;
+            }
+            raster.upload(&mut self.ctx);
+        }
 
         let enc;
         if same {
@@ -913,7 +982,9 @@ impl<A: App> Host<A> {
             use wgpu::CurrentSurfaceTexture as C;
             // Until it is shown, also when the surface has none to draw on now.
             self.present = true;
-            let frame = match live.surface.get_current_texture() {
+            let surface = live.surface.as_ref().expect("GPU renderer has a surface");
+            let gpu = live.gpu.as_ref().expect("GPU renderer has a device");
+            let frame = match surface.get_current_texture() {
                 C::Success(t) => t,
                 C::Suboptimal(t) => {
                     log::warn!("surface suboptimal, scheduling reconfigure");
@@ -923,7 +994,7 @@ impl<A: App> Host<A> {
                 }
                 C::Outdated | C::Lost => {
                     log::warn!("surface outdated or lost, reconfiguring");
-                    live.surface.configure(&live.gpu.device, &live.config);
+                    surface.configure(&gpu.device, &live.config);
                     self.redraw = true;
                     return;
                 }
@@ -941,7 +1012,7 @@ impl<A: App> Host<A> {
             renderer.render(&self.ctx.paint.data, &view, width, height);
             self.info.gpu = renderer.frame_stats;
             live.window.pre_present_notify();
-            live.gpu.queue.present(frame);
+            gpu.queue.present(frame);
             self.paced = live.config.present_mode != wgpu::PresentMode::Mailbox;
             self.present = false;
             self.shown = now;
@@ -951,12 +1022,38 @@ impl<A: App> Host<A> {
             enc = Instant::now();
             #[cfg(windows)]
             if let Some(raster) = &mut live.raster {
-                let pixels = raster.draw(&self.ctx, width as usize, height as usize);
+                let (pixels, _changed) = raster.draw(&self.ctx, width as usize, height as usize);
                 live.window.pre_present_notify();
                 crate::raster::present(&live.window, pixels, width, height);
             }
-            self.info.frames_presented = self.info.frames_presented.saturating_add(1);
-            self.info.last_presented = true;
+            #[cfg(target_os = "macos")]
+            if let Some(raster) = &mut live.raster {
+                let (pixels, changed) = raster.draw(&self.ctx, width as usize, height as usize);
+                // Off-screen changes can alter the draw-list hash without
+                // touching any visible pixel. Avoid a full BGRA -> CGImage
+                // copy unless this is an expose/resize or periodic refresh.
+                if !changed && !self.present && now - self.shown < SHOWN_FOR {
+                    same = true;
+                } else {
+                    live.window.pre_present_notify();
+                    if !crate::raster::present(&live.window, pixels, width, height) {
+                        log::warn!("AppKit CPU frame could not be presented");
+                        self.present = true;
+                        self.info.last_presented = false;
+                        self.redraw = true;
+                        return;
+                    }
+                    self.present = false;
+                    self.shown = now;
+                }
+            }
+            if same {
+                self.info.frames_skipped = self.info.frames_skipped.saturating_add(1);
+                self.info.last_presented = false;
+            } else {
+                self.info.frames_presented = self.info.frames_presented.saturating_add(1);
+                self.info.last_presented = true;
+            }
         }
         self.info.last_had_uploads = had_uploads;
         self.info.last_requested_repaint = self.ctx.wants_repaint();
@@ -1538,9 +1635,15 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             self.redraw = true;
         }
         if self.redraw {
-            // The software renderer is too slow for more than its fixed rate.
+            // Pace CPU rendering to avoid busy spinning, without imposing the old 30 FPS ceiling.
             let refresh = (!self.paced && live.renderer.is_some()).then(|| refresh_interval(&live.window)).flatten();
-            if let Some(dt) = frame_interval(self.app.frame_limit(), self.paced, refresh) {
+            let mut limit = self.app.frame_limit();
+            if cfg!(target_os = "macos") && live.gpu.is_none() {
+                let cpu_limit = refresh_interval(&live.window)
+                    .unwrap_or(UNPACED_INTERVAL).max(UNPACED_INTERVAL);
+                limit = Some(limit.map_or(cpu_limit, |dt| dt.max(cpu_limit)));
+            }
+            if let Some(dt) = frame_interval(limit, self.paced, refresh) {
                 let ready = self.last + dt;
                 if now < ready {
                     el.set_control_flow(ControlFlow::WaitUntil(ready));
